@@ -3,10 +3,12 @@ package main
 import (
 	"errors"
 	"fmt"
+	"sync"
 )
 
 // Store manages tasks in memory.
 type Store struct {
+	mu     sync.RWMutex
 	tasks  map[int]*Task
 	nextID int
 }
@@ -21,6 +23,9 @@ func NewStore() *Store {
 
 // Create assigns an ID to a task and stores it.
 func (s *Store) Create(task *Task) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if task == nil {
 		return errors.New("task cannot be nil")
 	}
@@ -47,20 +52,26 @@ func (s *Store) Create(task *Task) error {
 
 // GetByID retrieves a task by its ID.
 func (s *Store) GetByID(id int) (*Task, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	task, exists := s.tasks[id]
 	if !exists {
 		return nil, fmt.Errorf("task with ID %d not found", id)
 	}
 
-	return task, nil
+	return cloneTask(task), nil
 }
 
 // List returns all stored tasks.
 func (s *Store) List() []*Task {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
 	tasks := make([]*Task, 0, len(s.tasks))
 
 	for _, task := range s.tasks {
-		tasks = append(tasks, task)
+		tasks = append(tasks, cloneTask(task))
 	}
 
 	return tasks
@@ -68,10 +79,112 @@ func (s *Store) List() []*Task {
 
 // Delete removes a task from the in-memory store.
 func (s *Store) Delete(id int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if _, exists := s.tasks[id]; !exists {
 		return fmt.Errorf("task with ID %d not found", id)
 	}
 
 	delete(s.tasks, id)
 	return nil
+}
+
+func (s *Store) beginProcessing(id int, allowQueued bool) (*Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	task, exists := s.tasks[id]
+	if !exists {
+		return nil, fmt.Errorf("task with ID %d not found", id)
+	}
+
+	if task.State != StatePending && (!allowQueued || task.State != StateQueued) {
+		return nil, fmt.Errorf(
+			"cannot process task %d: state is %q",
+			id,
+			task.State,
+		)
+	}
+
+	task.State = StateProcessing
+	return cloneTask(task), nil
+}
+
+func (s *Store) markQueued(id int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	task, exists := s.tasks[id]
+	if !exists {
+		return fmt.Errorf("task with ID %d not found", id)
+	}
+	if task.State != StatePending {
+		return fmt.Errorf("cannot queue task %d: state is %q", id, task.State)
+	}
+
+	task.State = StateQueued
+	return nil
+}
+
+func (s *Store) unqueue(id int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	task, exists := s.tasks[id]
+	if !exists {
+		return fmt.Errorf("task with ID %d not found", id)
+	}
+	if task.State == StateQueued {
+		task.State = StatePending
+	}
+	return nil
+}
+
+func (s *Store) finishProcessing(id int, result any, processErr error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	task, exists := s.tasks[id]
+	if !exists {
+		return fmt.Errorf("task with ID %d not found", id)
+	}
+	if task.State != StateProcessing {
+		return fmt.Errorf("task %d is not processing", id)
+	}
+
+	if processErr != nil {
+		task.State = StatePending
+		task.Result = nil
+		return nil
+	}
+
+	task.Result = result
+	task.State = StateCompleted
+	return nil
+}
+
+func (s *Store) updatePayload(id int, payload any) (*Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	task, exists := s.tasks[id]
+	if !exists {
+		return nil, fmt.Errorf("task with ID %d not found", id)
+	}
+	if task.State != StatePending {
+		return nil, fmt.Errorf(
+			"cannot update task %d: state is %q",
+			id,
+			task.State,
+		)
+	}
+
+	task.Payload = payload
+	return cloneTask(task), nil
+}
+
+func cloneTask(task *Task) *Task {
+	copy := *task
+	return &copy
 }

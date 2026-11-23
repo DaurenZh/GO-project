@@ -93,7 +93,7 @@ func createTodo(service *Service) {
 			Title: title,
 			Body:  body,
 		},
-		Priority:         priority,
+		Priority: priority,
 	}
 
 	task, err := service.CreateTask(TypeTodo, todo)
@@ -152,9 +152,30 @@ func processTask(service *Service) {
 	fmt.Printf("Result: %+v\n", task.Result)
 }
 
+func submitTask(pool *WorkerPool) {
+	id, err := readInt("Enter task ID to submit: ")
+	if err != nil {
+		fmt.Println("Invalid ID.")
+		return
+	}
+
+	if err := pool.SubmitTask(id); err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	fmt.Println("Task submitted for asynchronous processing.")
+}
+
 func main() {
 	store := NewStore()
 	service := NewService(store)
+	pool, err := NewWorkerPool(service, 3, 5)
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	defer pool.Stop()
 
 	for {
 		fmt.Println("\n=== LifeTrack ===")
@@ -163,6 +184,7 @@ func main() {
 		fmt.Println("3. Create a to-do")
 		fmt.Println("4. List all tasks")
 		fmt.Println("5. Process a task")
+		fmt.Println("6. Submit a task to the worker pool")
 		fmt.Println("0. Exit")
 
 		choice := readLine("Choose an option: ")
@@ -182,6 +204,9 @@ func main() {
 
 		case "5":
 			processTask(service)
+
+		case "6":
+			submitTask(pool)
 
 		case "0":
 			fmt.Println("Goodbye!")

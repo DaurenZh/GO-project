@@ -20,6 +20,7 @@ The application demonstrates Go structures, methods, interfaces, pointers, maps,
 - Update pending tasks after validating the new payload.
 - Delete tasks from in-memory storage.
 - Reject updates of completed tasks.
+- Submit tasks for asynchronous processing by a worker pool.
 
 ## Task Types and Processing
 
@@ -55,29 +56,39 @@ The application separates its responsibilities across several files:
 - `processor.go` — defines the `Processor` interface and processing methods.
 - `store.go` — stores and retrieves tasks in memory.
 - `service.go` — validates, creates, retrieves, and processes tasks.
+- `worker_pool.go` — runs the bounded concurrent worker pool.
 - `service_test.go` — tests the application's behavior.
 
 The `Processor` interface allows habits, notes, and to-do items to provide their own processing logic through a common method.
 
 The `Store` uses a map keyed by task ID. A `Service` coordinates validation, storage, and processing.
 
-## Task Lifecycle
+## Concurrent Task Lifecycle
 
 Every new task starts in the `pending` state.
 
-The normal lifecycle is:
+The synchronous lifecycle is:
 
 `Pending → Processing → Completed`
 
-1. **Pending:** The task has been created, validated, and stored, but has not been processed.
-2. **Processing:** The service begins executing the task's processing method.
-3. **Completed:** Processing succeeds, and the result is stored in the task.
+For asynchronous processing, the lifecycle is:
 
-If processing fails, the service clears the result and returns the task to `pending`, allowing a later retry.
+`Pending → Queued → Processing → Completed`
 
-Processing a task that is not `pending` is rejected. Therefore, a completed task cannot be processed again.
+1. **Pending:** The task has been created, validated, and stored, but has not been submitted.
+2. **Queued:** The task was accepted by the worker pool and is waiting in its queue.
+3. **Processing:** A worker is executing the task's processing method.
+4. **Completed:** Processing succeeds, and the result is stored in the task.
 
-The application processes tasks synchronously. The `processing` state is an intermediate state during a processing call rather than a state exposed between separate commands.
+If processing fails, the service clears the result and returns the task to `pending`, allowing a later retry. Submitting a task that is queued, processing, or completed is rejected.
+
+## Worker Pool
+
+`WorkerPool` starts a fixed number of worker goroutines. The default application uses 3 workers and a buffered queue with capacity 5. Workers receive task IDs through the channel, process tasks independently, and update the synchronized in-memory store.
+
+Submission is non-blocking. If the queue is full, `SubmitTask` returns an error and leaves the task in the `pending` state. Once `Stop` is called, new submissions are rejected, the queue is drained, and the method waits for all workers to terminate. Calling `Stop` more than once is safe.
+
+The store protects its map and task state with an `RWMutex`. Workers never hold the store lock while running domain processing; they only lock when claiming a task or storing its result.
 
 ## Storage
 
@@ -138,4 +149,10 @@ Check formatting:
 gofmt -l .
 ```
 
-The test suite covers task creation, invalid input, retrieval, missing-task errors, processing, result correctness, lifecycle states, invalid operations, and multiple independent tasks.
+Run the race detector:
+
+```bash
+go test -race ./...
+```
+
+The test suite covers task creation, invalid input, retrieval, missing-task errors, processing, result correctness, lifecycle states, invalid operations, multiple independent tasks, worker submission, shutdown, and concurrent access.

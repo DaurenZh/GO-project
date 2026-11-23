@@ -1,8 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // newTestService creates an empty service for each test.
@@ -72,8 +75,8 @@ func TestInvalidInput(t *testing.T) {
 			name:     "invalid to-do priority",
 			taskType: TypeTodo,
 			payload: Todo{
-				Note:             Note{Title: "Study Go", Body: "Practice"},
-				Priority:         "critical",
+				Note:     Note{Title: "Study Go", Body: "Practice"},
+				Priority: "critical",
 			},
 		},
 		{
@@ -267,8 +270,8 @@ func TestMultipleTasks(t *testing.T) {
 	}
 
 	second, err := service.CreateTask(TypeTodo, Todo{
-		Note:             Note{Title: "Second Task", Body: "Second body"},
-		Priority:         PriorityHigh,
+		Note:     Note{Title: "Second Task", Body: "Second body"},
+		Priority: PriorityHigh,
 	})
 	if err != nil {
 		t.Fatalf("create second task: %v", err)
@@ -483,4 +486,209 @@ func TestDeleteMissingTask(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error when deleting a nonexistent task")
 	}
+}
+
+func newTestNote(service *Service, title string) *Task {
+	task, err := service.CreateTask(TypeNote, Note{
+		Title: title,
+		Body:  "Concurrent processing test",
+	})
+	if err != nil {
+		panic(err)
+	}
+	return task
+}
+
+func TestWorkerPoolProcessesTasks(t *testing.T) {
+	service := newTestService()
+	pool, err := NewWorkerPool(service, 2, 4)
+	if err != nil {
+		t.Fatalf("create worker pool: %v", err)
+	}
+
+	tasks := make([]*Task, 0, 4)
+	for i := 0; i < 4; i++ {
+		tasks = append(tasks, newTestNote(service, fmt.Sprintf("Note %d", i)))
+	}
+	for _, task := range tasks {
+		if err := pool.SubmitTask(task.ID); err != nil {
+			t.Fatalf("submit task %d: %v", task.ID, err)
+		}
+	}
+	pool.Stop()
+
+	for _, task := range tasks {
+		processed, err := service.GetTask(task.ID)
+		if err != nil {
+			t.Fatalf("retrieve task %d: %v", task.ID, err)
+		}
+		if processed.State != StateCompleted {
+			t.Errorf("task %d state = %q, want %q", task.ID, processed.State, StateCompleted)
+		}
+		if _, ok := processed.Result.(NoteResult); !ok {
+			t.Errorf("task %d result type = %T, want NoteResult", task.ID, processed.Result)
+		}
+	}
+}
+
+func TestWorkerPoolRejectsDuplicateAndStoppedSubmissions(t *testing.T) {
+	service := newTestService()
+	pool, err := NewWorkerPool(service, 2, 2)
+	if err != nil {
+		t.Fatalf("create worker pool: %v", err)
+	}
+
+	task := newTestNote(service, "Duplicate")
+	if err := pool.SubmitTask(task.ID); err != nil {
+		t.Fatalf("submit task: %v", err)
+	}
+	if err := pool.SubmitTask(task.ID); err == nil {
+		t.Fatal("expected duplicate submission to fail")
+	}
+
+	pool.Stop()
+	pool.Stop()
+	if err := pool.SubmitTask(task.ID); err == nil {
+		t.Fatal("expected submission after shutdown to fail")
+	}
+}
+
+func TestWorkerPoolConcurrentRetrieval(t *testing.T) {
+	service := newTestService()
+	pool, err := NewWorkerPool(service, 3, 8)
+	if err != nil {
+		t.Fatalf("create worker pool: %v", err)
+	}
+
+	tasks := make([]*Task, 0, 8)
+	for i := 0; i < 8; i++ {
+		task := newTestNote(service, fmt.Sprintf("Concurrent %d", i))
+		tasks = append(tasks, task)
+		if err := pool.SubmitTask(task.ID); err != nil {
+			t.Fatalf("submit task %d: %v", task.ID, err)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for _, task := range tasks {
+				if _, err := service.GetTask(task.ID); err != nil {
+					t.Errorf("retrieve task %d: %v", task.ID, err)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	pool.Stop()
+}
+
+type blockingProcessor struct {
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+func (p blockingProcessor) Process() (any, error) {
+	p.started <- struct{}{}
+	<-p.release
+	return "processed", nil
+}
+
+func newBlockingTask(t *testing.T, service *Service, started chan<- struct{}, release <-chan struct{}) *Task {
+	t.Helper()
+	task := &Task{
+		Type:    "blocking-test",
+		Payload: blockingProcessor{started: started, release: release},
+		State:   StatePending,
+	}
+	if err := service.store.Create(task); err != nil {
+		t.Fatalf("create blocking task: %v", err)
+	}
+	return task
+}
+
+func waitForWorkers(t *testing.T, started <-chan struct{}, count int) {
+	t.Helper()
+	for i := 0; i < count; i++ {
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for worker %d", i+1)
+		}
+	}
+}
+
+func TestWorkerPoolProcessesTasksConcurrently(t *testing.T) {
+	service := newTestService()
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	pool, err := NewWorkerPool(service, 2, 2)
+	if err != nil {
+		t.Fatalf("create worker pool: %v", err)
+	}
+
+	first := newBlockingTask(t, service, started, release)
+	second := newBlockingTask(t, service, started, release)
+	if err := pool.SubmitTask(first.ID); err != nil {
+		t.Fatalf("submit first task: %v", err)
+	}
+	if err := pool.SubmitTask(second.ID); err != nil {
+		t.Fatalf("submit second task: %v", err)
+	}
+
+	waitForWorkers(t, started, 2)
+	close(release)
+	pool.Stop()
+
+	for _, task := range []*Task{first, second} {
+		processed, err := service.GetTask(task.ID)
+		if err != nil {
+			t.Fatalf("retrieve task %d: %v", task.ID, err)
+		}
+		if processed.State != StateCompleted {
+			t.Errorf("task %d state = %q, want %q", task.ID, processed.State, StateCompleted)
+		}
+	}
+}
+
+func TestWorkerPoolRejectsFullQueue(t *testing.T) {
+	service := newTestService()
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	pool, err := NewWorkerPool(service, 2, 1)
+	if err != nil {
+		t.Fatalf("create worker pool: %v", err)
+	}
+
+	first := newBlockingTask(t, service, started, release)
+	second := newBlockingTask(t, service, started, release)
+	third := newBlockingTask(t, service, started, release)
+	fourth := newBlockingTask(t, service, started, release)
+
+	if err := pool.SubmitTask(first.ID); err != nil {
+		t.Fatalf("submit first active task: %v", err)
+	}
+	waitForWorkers(t, started, 1)
+	if err := pool.SubmitTask(second.ID); err != nil {
+		t.Fatalf("submit second active task: %v", err)
+	}
+	waitForWorkers(t, started, 1)
+
+	if err := pool.SubmitTask(third.ID); err != nil {
+		t.Fatalf("submit queued task: %v", err)
+	}
+	if err := pool.SubmitTask(fourth.ID); err == nil {
+		t.Fatal("expected full queue submission to fail")
+	}
+
+	if task, err := service.GetTask(fourth.ID); err != nil {
+		t.Fatalf("retrieve rejected task: %v", err)
+	} else if task.State != StatePending {
+		t.Errorf("rejected task state = %q, want %q", task.State, StatePending)
+	}
+
+	close(release)
+	pool.Stop()
 }

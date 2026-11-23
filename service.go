@@ -76,7 +76,7 @@ func (s *Service) CreateTask(taskType TaskType, payload any) (*Task, error) {
 		return nil, err
 	}
 
-	return task, nil
+	return s.store.GetByID(task.ID)
 }
 
 // GetAllTasks retrieves all tasks from the store.
@@ -99,37 +99,38 @@ func (s *Service) GetTask(id int) (*Task, error) {
 
 // ProcessTask processes a pending task and stores its result.
 func (s *Service) ProcessTask(id int) (*Task, error) {
-	task, err := s.GetTask(id)
+	return s.processTask(id, false)
+}
+
+func (s *Service) processQueuedTask(id int) {
+	_, _ = s.processTask(id, true)
+}
+
+func (s *Service) processTask(id int, allowQueued bool) (*Task, error) {
+	if s.store == nil {
+		return nil, errors.New("task store is not initialized")
+	}
+
+	task, err := s.store.beginProcessing(id, allowQueued)
 	if err != nil {
 		return nil, err
 	}
 
-	if task.State != StatePending {
-		return nil, fmt.Errorf(
-			"cannot process task %d: state is %q",
-			id,
-			task.State,
-		)
-	}
-
 	processor, ok := task.Payload.(Processor)
 	if !ok {
+		_ = s.store.finishProcessing(id, nil, errors.New("task payload does not implement Processor"))
 		return nil, errors.New("task payload does not implement Processor")
 	}
 
-	task.State = StateProcessing
-
 	result, err := processor.Process()
+	if finishErr := s.store.finishProcessing(id, result, err); finishErr != nil {
+		return nil, finishErr
+	}
 	if err != nil {
-		task.State = StatePending
-		task.Result = nil
 		return nil, fmt.Errorf("process task %d: %w", id, err)
 	}
 
-	task.Result = result
-	task.State = StateCompleted
-
-	return task, nil
+	return s.GetTask(id)
 
 }
 
@@ -191,9 +192,7 @@ func (s *Service) UpdateTask(id int, payload any) (*Task, error) {
 		}
 	}
 
-	task.Payload = payload
-
-	return task, nil
+	return s.store.updatePayload(id, payload)
 }
 
 // DeleteTask removes a task from the store.

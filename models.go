@@ -19,6 +19,7 @@ type TaskState string
 
 const (
 	StatePending    TaskState = "pending"
+	StateQueued     TaskState = "queued"
 	StateProcessing TaskState = "processing"
 	StateCompleted  TaskState = "completed"
 )
@@ -49,7 +50,7 @@ const (
 // Todo stores information about a to-do item.
 type Todo struct {
 	Note
-	Priority         Priority
+	Priority Priority
 }
 
 // Task represents a unit of work processed.
