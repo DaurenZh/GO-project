@@ -55,11 +55,12 @@ type Todo struct {
 
 // Task represents a unit of work processed.
 type Task struct {
-	ID      int
-	Type    TaskType
-	Payload any
-	State   TaskState
-	Result  any
+	ID              int
+	Type            TaskType
+	Payload         any
+	State           TaskState
+	Result          any
+	ProcessingError string
 }
 
 // Validate checks whether a habit contains valid data.

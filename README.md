@@ -80,13 +80,13 @@ For asynchronous processing, the lifecycle is:
 3. **Processing:** A worker is executing the task's processing method.
 4. **Completed:** Processing succeeds, and the result is stored in the task.
 
-If processing fails, the service clears the result and returns the task to `pending`, allowing a later retry. Submitting a task that is queued, processing, or completed is rejected.
+If processing fails, the service clears the result, returns the task to `pending`, and records the error in `ProcessingError` so it can be inspected with task retrieval or listing. The task can then be submitted again. Submitting a task that is queued, processing, or completed is rejected.
 
 ## Worker Pool
 
 `WorkerPool` starts a fixed number of worker goroutines. The default application uses 3 workers and a buffered queue with capacity 5. Workers receive task IDs through the channel, process tasks independently, and update the synchronized in-memory store.
 
-Submission is non-blocking. If the queue is full, `SubmitTask` returns an error and leaves the task in the `pending` state. Once `Stop` is called, new submissions are rejected, the queue is drained, and the method waits for all workers to terminate. Calling `Stop` more than once is safe.
+Submission is non-blocking. If the queue is full, `SubmitTask` returns an error and leaves the task in the `pending` state. Pending and completed tasks may be deleted, but queued and processing tasks cannot be deleted. Once `Stop` is called, new submissions are rejected, the queue is drained, and the method waits for all workers to terminate. Calling `Stop` more than once is safe.
 
 The store protects its map and task state with an `RWMutex`. Workers never hold the store lock while running domain processing; they only lock when claiming a task or storing its result.
 

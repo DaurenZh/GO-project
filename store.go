@@ -82,8 +82,12 @@ func (s *Store) Delete(id int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, exists := s.tasks[id]; !exists {
+	task, exists := s.tasks[id]
+	if !exists {
 		return fmt.Errorf("task with ID %d not found", id)
+	}
+	if task.State == StateQueued || task.State == StateProcessing {
+		return fmt.Errorf("cannot delete task %d while it is %q", id, task.State)
 	}
 
 	delete(s.tasks, id)
@@ -156,11 +160,13 @@ func (s *Store) finishProcessing(id int, result any, processErr error) error {
 	if processErr != nil {
 		task.State = StatePending
 		task.Result = nil
+		task.ProcessingError = processErr.Error()
 		return nil
 	}
 
 	task.Result = result
 	task.State = StateCompleted
+	task.ProcessingError = ""
 	return nil
 }
 

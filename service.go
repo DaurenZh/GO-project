@@ -103,6 +103,7 @@ func (s *Service) ProcessTask(id int) (*Task, error) {
 }
 
 func (s *Service) processQueuedTask(id int) {
+	// Processing failures are recorded on the task for callers to inspect.
 	_, _ = s.processTask(id, true)
 }
 
@@ -199,11 +200,6 @@ func (s *Service) UpdateTask(id int, payload any) (*Task, error) {
 func (s *Service) DeleteTask(id int) error {
 	if s.store == nil {
 		return errors.New("task store is not initialized")
-	}
-
-	_, err := s.store.GetByID(id)
-	if err != nil {
-		return err
 	}
 
 	return s.store.Delete(id)

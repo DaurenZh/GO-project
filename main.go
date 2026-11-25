@@ -122,11 +122,13 @@ func listTasks(service *Service) {
 
 	for _, task := range tasks {
 		fmt.Printf(
-			"ID=%d | Type=%s | State=%s | Payload=%+v\n",
+			"ID=%d | Type=%s | State=%s | Payload=%+v | Result=%+v | ProcessingError=%q\n",
 			task.ID,
 			task.Type,
 			task.State,
 			task.Payload,
+			task.Result,
+			task.ProcessingError,
 		)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -528,6 +529,10 @@ func TestWorkerPoolProcessesTasks(t *testing.T) {
 		if _, ok := processed.Result.(NoteResult); !ok {
 			t.Errorf("task %d result type = %T, want NoteResult", task.ID, processed.Result)
 		}
+		result := processed.Result.(NoteResult)
+		if result.WordCount != 3 || result.CharacterCount != 26 {
+			t.Errorf("task %d result = %+v, want 3 words and 26 characters", task.ID, result)
+		}
 	}
 }
 
@@ -679,6 +684,12 @@ func TestWorkerPoolRejectsFullQueue(t *testing.T) {
 	if err := pool.SubmitTask(third.ID); err != nil {
 		t.Fatalf("submit queued task: %v", err)
 	}
+	if err := service.DeleteTask(first.ID); err == nil {
+		t.Fatal("expected deletion of a processing task to fail")
+	}
+	if err := service.DeleteTask(third.ID); err == nil {
+		t.Fatal("expected deletion of a queued task to fail")
+	}
 	if err := pool.SubmitTask(fourth.ID); err == nil {
 		t.Fatal("expected full queue submission to fail")
 	}
@@ -691,4 +702,45 @@ func TestWorkerPoolRejectsFullQueue(t *testing.T) {
 
 	close(release)
 	pool.Stop()
+}
+
+type failingProcessor struct{}
+
+func (failingProcessor) Process() (any, error) {
+	return nil, errors.New("deliberate processing failure")
+}
+
+func TestWorkerPoolExposesProcessingFailure(t *testing.T) {
+	service := newTestService()
+	pool, err := NewWorkerPool(service, 2, 1)
+	if err != nil {
+		t.Fatalf("create worker pool: %v", err)
+	}
+
+	task := &Task{
+		Type:    "failing-test",
+		Payload: failingProcessor{},
+		State:   StatePending,
+	}
+	if err := service.store.Create(task); err != nil {
+		t.Fatalf("create failing task: %v", err)
+	}
+	if err := pool.SubmitTask(task.ID); err != nil {
+		t.Fatalf("submit failing task: %v", err)
+	}
+	pool.Stop()
+
+	processed, err := service.GetTask(task.ID)
+	if err != nil {
+		t.Fatalf("retrieve failed task: %v", err)
+	}
+	if processed.State != StatePending {
+		t.Errorf("failed task state = %q, want %q", processed.State, StatePending)
+	}
+	if processed.ProcessingError != "deliberate processing failure" {
+		t.Errorf("processing error = %q, want %q", processed.ProcessingError, "deliberate processing failure")
+	}
+	if processed.Result != nil {
+		t.Errorf("failed task result = %v, want nil", processed.Result)
+	}
 }
