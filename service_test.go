@@ -558,6 +558,79 @@ func TestWorkerPoolRejectsDuplicateAndStoppedSubmissions(t *testing.T) {
 	}
 }
 
+func TestWorkerPoolConcurrentSubmitAndStop(t *testing.T) {
+	service := newTestService()
+	const taskCount = 32
+
+	pool, err := NewWorkerPool(service, 2, taskCount)
+	if err != nil {
+		t.Fatalf("create worker pool: %v", err)
+	}
+
+	tasks := make([]*Task, 0, taskCount)
+	for i := 0; i < taskCount; i++ {
+		tasks = append(tasks, newTestNote(service, fmt.Sprintf("Concurrent shutdown %d", i)))
+	}
+
+	type submitOutcome struct {
+		taskID int
+		err    error
+	}
+	start := make(chan struct{})
+	outcomes := make(chan submitOutcome, taskCount)
+	var submitters sync.WaitGroup
+
+	for _, task := range tasks {
+		submitters.Add(1)
+		go func(taskID int) {
+			defer submitters.Done()
+			<-start
+			outcomes <- submitOutcome{taskID: taskID, err: pool.SubmitTask(taskID)}
+		}(task.ID)
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		<-start
+		pool.Stop()
+		close(stopDone)
+	}()
+
+	close(start)
+	submitters.Wait()
+	close(outcomes)
+	<-stopDone
+
+	submitted := make(map[int]error, taskCount)
+	for outcome := range outcomes {
+		submitted[outcome.taskID] = outcome.err
+	}
+
+	for _, task := range tasks {
+		err, exists := submitted[task.ID]
+		if !exists {
+			t.Errorf("task %d has no submission outcome", task.ID)
+			continue
+		}
+
+		stored, getErr := service.GetTask(task.ID)
+		if getErr != nil {
+			t.Fatalf("retrieve task %d: %v", task.ID, getErr)
+		}
+
+		if err == nil {
+			if stored.State != StateCompleted {
+				t.Errorf("accepted task %d state = %q, want %q", task.ID, stored.State, StateCompleted)
+			}
+			continue
+		}
+
+		if stored.State != StatePending {
+			t.Errorf("rejected task %d state = %q, want %q", task.ID, stored.State, StatePending)
+		}
+	}
+}
+
 func TestWorkerPoolConcurrentRetrieval(t *testing.T) {
 	service := newTestService()
 	pool, err := NewWorkerPool(service, 3, 8)

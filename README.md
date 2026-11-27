@@ -6,6 +6,8 @@ LifeTrack is a command-line application written in Go for managing habits, notes
 
 The application demonstrates Go structures, methods, interfaces, pointers, maps, slices, error handling, in-memory storage, and unit testing.
 
+In the SIS specification, a **task** means a unit of work the application processes, not necessarily a to-do-list entry. LifeTrack models a habit, note, or to-do item as input to a task: the application analyzes that input and stores a calculated result. For example, it calculates a habit's completion percentage, counts a note's words and characters, or categorizes a to-do item's priority. The to-do item is one supported domain type; the broader task-processing model is what connects the project to the SIS requirements.
+
 ## Features
 
 - Create habit, note, and to-do tasks.
@@ -36,11 +38,11 @@ Processing calculates the completion percentage:
 
 A note contains a title and body.
 
-Processing calculates the word count, character count, and estimated reading time. The application assumes an average reading speed of 200 words per minute, with a minimum estimate of one minute for a non-empty note.
+Processing calculates the word count and Unicode character count (runes) of the body.
 
 ### To-do
 
-A to-do item contains a title, body, priority, and estimated completion time.
+A to-do item contains a title, body, and priority.
 
 Processing categorizes its priority:
 - High: urgent
@@ -102,8 +104,8 @@ The application rejects:
 - Empty habit names.
 - Invalid habit day counts.
 - Empty note titles or bodies.
+- Empty to-do titles.
 - Unsupported to-do priorities.
-- Invalid estimated completion times.
 - Payloads that do not match the specified task type.
 - Unsupported task types.
 - Attempts to retrieve nonexistent tasks.
