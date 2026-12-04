@@ -1,23 +1,28 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
 )
 
+var ErrTaskNotFound = errors.New("task not found")
+
 // Store manages tasks in memory.
 type Store struct {
-	mu     sync.RWMutex
-	tasks  map[int]*Task
-	nextID int
+	mu      sync.RWMutex
+	tasks   map[int]*Task
+	changed map[int]chan struct{}
+	nextID  int
 }
 
 // NewStore creates and initializes an empty task store.
 func NewStore() *Store {
 	return &Store{
-		tasks:  make(map[int]*Task),
-		nextID: 1,
+		tasks:   make(map[int]*Task),
+		changed: make(map[int]chan struct{}),
+		nextID:  1,
 	}
 }
 
@@ -46,6 +51,7 @@ func (s *Store) Create(task *Task) error {
 	s.nextID++
 
 	s.tasks[task.ID] = task
+	s.changed[task.ID] = make(chan struct{})
 
 	return nil
 }
@@ -57,7 +63,7 @@ func (s *Store) GetByID(id int) (*Task, error) {
 
 	task, exists := s.tasks[id]
 	if !exists {
-		return nil, fmt.Errorf("task with ID %d not found", id)
+		return nil, fmt.Errorf("%w: ID %d", ErrTaskNotFound, id)
 	}
 
 	return cloneTask(task), nil
@@ -84,14 +90,44 @@ func (s *Store) Delete(id int) error {
 
 	task, exists := s.tasks[id]
 	if !exists {
-		return fmt.Errorf("task with ID %d not found", id)
+		return fmt.Errorf("%w: ID %d", ErrTaskNotFound, id)
 	}
 	if task.State == StateQueued || task.State == StateProcessing {
 		return fmt.Errorf("cannot delete task %d while it is %q", id, task.State)
 	}
 
 	delete(s.tasks, id)
+	s.notifyLocked(id)
+	delete(s.changed, id)
 	return nil
+}
+
+func (s *Store) WaitForTask(ctx context.Context, id int) (*Task, error) {
+	if ctx == nil {
+		return nil, errors.New("wait context cannot be nil")
+	}
+	for {
+		s.mu.RLock()
+		task, exists := s.tasks[id]
+		if !exists {
+			s.mu.RUnlock()
+			return nil, fmt.Errorf("%w: ID %d", ErrTaskNotFound, id)
+		}
+		snapshot := cloneTask(task)
+		changed := s.changed[id]
+		s.mu.RUnlock()
+
+		if snapshot.State == StateCompleted ||
+			(snapshot.State == StatePending && snapshot.ProcessingError != "") {
+			return snapshot, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+		}
+	}
 }
 
 func (s *Store) beginProcessing(id int, allowQueued bool) (*Task, error) {
@@ -100,10 +136,14 @@ func (s *Store) beginProcessing(id int, allowQueued bool) (*Task, error) {
 
 	task, exists := s.tasks[id]
 	if !exists {
-		return nil, fmt.Errorf("task with ID %d not found", id)
+		return nil, fmt.Errorf("%w: ID %d", ErrTaskNotFound, id)
 	}
 
-	if task.State != StatePending && (!allowQueued || task.State != StateQueued) {
+	validState := task.State == StatePending
+	if allowQueued {
+		validState = task.State == StateQueued
+	}
+	if !validState {
 		return nil, fmt.Errorf(
 			"cannot process task %d: state is %q",
 			id,
@@ -112,6 +152,7 @@ func (s *Store) beginProcessing(id int, allowQueued bool) (*Task, error) {
 	}
 
 	task.State = StateProcessing
+	s.notifyLocked(id)
 	return cloneTask(task), nil
 }
 
@@ -121,13 +162,14 @@ func (s *Store) markQueued(id int) error {
 
 	task, exists := s.tasks[id]
 	if !exists {
-		return fmt.Errorf("task with ID %d not found", id)
+		return fmt.Errorf("%w: ID %d", ErrTaskNotFound, id)
 	}
 	if task.State != StatePending {
 		return fmt.Errorf("cannot queue task %d: state is %q", id, task.State)
 	}
 
 	task.State = StateQueued
+	s.notifyLocked(id)
 	return nil
 }
 
@@ -137,10 +179,11 @@ func (s *Store) unqueue(id int) error {
 
 	task, exists := s.tasks[id]
 	if !exists {
-		return fmt.Errorf("task with ID %d not found", id)
+		return fmt.Errorf("%w: ID %d", ErrTaskNotFound, id)
 	}
 	if task.State == StateQueued {
 		task.State = StatePending
+		s.notifyLocked(id)
 	}
 	return nil
 }
@@ -151,7 +194,7 @@ func (s *Store) finishProcessing(id int, result any, processErr error) error {
 
 	task, exists := s.tasks[id]
 	if !exists {
-		return fmt.Errorf("task with ID %d not found", id)
+		return fmt.Errorf("%w: ID %d", ErrTaskNotFound, id)
 	}
 	if task.State != StateProcessing {
 		return fmt.Errorf("task %d is not processing", id)
@@ -161,12 +204,14 @@ func (s *Store) finishProcessing(id int, result any, processErr error) error {
 		task.State = StatePending
 		task.Result = nil
 		task.ProcessingError = processErr.Error()
+		s.notifyLocked(id)
 		return nil
 	}
 
 	task.Result = result
 	task.State = StateCompleted
 	task.ProcessingError = ""
+	s.notifyLocked(id)
 	return nil
 }
 
@@ -176,7 +221,7 @@ func (s *Store) updatePayload(id int, payload any) (*Task, error) {
 
 	task, exists := s.tasks[id]
 	if !exists {
-		return nil, fmt.Errorf("task with ID %d not found", id)
+		return nil, fmt.Errorf("%w: ID %d", ErrTaskNotFound, id)
 	}
 	if task.State != StatePending {
 		return nil, fmt.Errorf(
@@ -187,7 +232,15 @@ func (s *Store) updatePayload(id int, payload any) (*Task, error) {
 	}
 
 	task.Payload = payload
+	s.notifyLocked(id)
 	return cloneTask(task), nil
+}
+
+func (s *Store) notifyLocked(id int) {
+	if changed, exists := s.changed[id]; exists {
+		close(changed)
+	}
+	s.changed[id] = make(chan struct{})
 }
 
 func cloneTask(task *Task) *Task {

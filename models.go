@@ -26,16 +26,16 @@ const (
 
 // Habit stores information about a habit.
 type Habit struct {
-	Name string
+	Name string `json:"name"`
 	Note
-	CompletedDays int
-	TotalDays     int
+	CompletedDays int `json:"completed_days"`
+	TotalDays     int `json:"total_days"`
 }
 
 // Note stores a title and body.
 type Note struct {
-	Title string
-	Body  string
+	Title string `json:"title"`
+	Body  string `json:"body"`
 }
 
 // Priority represents the priority of a to-do item.
@@ -50,7 +50,7 @@ const (
 // Todo stores information about a to-do item.
 type Todo struct {
 	Note
-	Priority Priority
+	Priority Priority `json:"priority"`
 }
 
 // Task represents a unit of work processed.

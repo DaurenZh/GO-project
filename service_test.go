@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -668,9 +669,13 @@ type blockingProcessor struct {
 	release <-chan struct{}
 }
 
-func (p blockingProcessor) Process() (any, error) {
+func (p blockingProcessor) Process(ctx context.Context) (any, error) {
 	p.started <- struct{}{}
-	<-p.release
+	select {
+	case <-p.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	return "processed", nil
 }
 
@@ -779,7 +784,7 @@ func TestWorkerPoolRejectsFullQueue(t *testing.T) {
 
 type failingProcessor struct{}
 
-func (failingProcessor) Process() (any, error) {
+func (failingProcessor) Process(context.Context) (any, error) {
 	return nil, errors.New("deliberate processing failure")
 }
 

@@ -92,6 +92,42 @@ Submission is non-blocking. If the queue is full, `SubmitTask` returns an error 
 
 The store protects its map and task state with an `RWMutex`. Workers never hold the store lock while running domain processing; they only lock when claiming a task or storing its result.
 
+## HTTP API
+
+The application listens on `:8080` by default. Set `SIS_HTTP_ADDR` to choose another address.
+
+Create and asynchronously submit a note:
+
+```bash
+curl -i -X POST http://localhost:8080/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"type":"note","payload":{"title":"Go","body":"Learn Go concurrency"}}'
+```
+
+The API responds with `202 Accepted` and a JSON task containing its ID and current state. Supported `type` values are `habit`, `note`, and `todo`; the payload fields correspond to those domain types.
+
+Retrieve the current state and result:
+
+```bash
+curl -i http://localhost:8080/tasks/1
+```
+
+Wait for processing to finish, with a five-second default wait timeout (maximum 30 seconds):
+
+```bash
+curl -i 'http://localhost:8080/tasks/1?wait=true&timeout=10s'
+```
+
+The routes are `POST /tasks` and `GET /tasks/{id}`. Invalid JSON or domain input returns `400`, a missing task returns `404`, a full or stopped worker pool returns `503`, and a canceled or expired wait returns `408`. HTTP handlers only validate, create, and submit work; processing remains in the worker pool.
+
+## Context and Graceful Shutdown
+
+Submission uses the HTTP request context only while admitting the task to the pool. Once accepted, the task runs with a worker-pool context and is not canceled just because the HTTP client disconnects. Built-in processors accept a context, and workers record cancellation or processing errors without marking the task completed.
+
+`GET /tasks/{id}?wait=true` waits on task-state notifications using the request context and a configurable timeout. This lets clients cancel waiting without canceling the task itself.
+
+On `SIGINT` or `SIGTERM`, the application first stops worker-pool submissions, then gracefully shuts down the HTTP server and drains accepted tasks. It waits up to 10 seconds; if that deadline expires, the pool cancels its processing context and reports the timeout. The server also uses request read/write and idle timeouts.
+
 ## Storage
 
 Tasks are stored in memory using a Go map.
@@ -117,12 +153,19 @@ Errors are returned to the caller rather than silently ignored.
 
 - Go 1.27 or later.
 
-## Running the Application
+## Building and Running
 
-Run the application from the project directory:
+Build and run the HTTP server:
 
 ```bash
+go build ./...
 go run .
+```
+
+The server address can be overridden:
+
+```bash
+SIS_HTTP_ADDR=127.0.0.1:8081 go run .
 ```
 
 ## Running Tests
@@ -157,4 +200,4 @@ Run the race detector:
 go test -race ./...
 ```
 
-The test suite covers task creation, invalid input, retrieval, missing-task errors, processing, result correctness, lifecycle states, invalid operations, multiple independent tasks, worker submission, shutdown, and concurrent access.
+The test suite covers task creation, invalid input, retrieval, missing-task errors, processing, result correctness, lifecycle states, invalid operations, multiple independent tasks, worker submission, shutdown, concurrent access, HTTP status and response behavior, cancellation, timeouts, and graceful shutdown.

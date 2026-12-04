@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"unicode/utf8"
@@ -8,33 +9,36 @@ import (
 
 // Processor defines the behavior required to process a domain object.
 type Processor interface {
-	Process() (any, error)
+	Process(context.Context) (any, error)
 }
 
 // HabitResult stores the result of habit analysis.
 type HabitResult struct {
-	Name              string
-	CompletedDays     int
-	TotalDays         int
-	CompletionPercent float64
+	Name              string  `json:"name"`
+	CompletedDays     int     `json:"completed_days"`
+	TotalDays         int     `json:"total_days"`
+	CompletionPercent float64 `json:"completion_percent"`
 }
 
 // NoteResult stores the result of text analysis.
 type NoteResult struct {
-	Title          string
-	WordCount      int
-	CharacterCount int
+	Title          string `json:"title"`
+	WordCount      int    `json:"word_count"`
+	CharacterCount int    `json:"character_count"`
 }
 
 // TodoResult stores the result of to-do analysis.
 type TodoResult struct {
-	Title            string
-	Priority         Priority
-	PriorityCategory string
+	Title            string   `json:"title"`
+	Priority         Priority `json:"priority"`
+	PriorityCategory string   `json:"priority_category"`
 }
 
 // Process calculates the completion statistics for a habit.
-func (h Habit) Process() (any, error) {
+func (h Habit) Process(ctx context.Context) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := h.Validate(); err != nil {
 		return nil, err
 	}
@@ -51,7 +55,10 @@ func (h Habit) Process() (any, error) {
 }
 
 // Process analyzes the text of a note.
-func (n Note) Process() (any, error) {
+func (n Note) Process(ctx context.Context) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := n.Validate(); err != nil {
 		return nil, err
 	}
@@ -67,7 +74,10 @@ func (n Note) Process() (any, error) {
 }
 
 // Process evaluates the priority of a to-do item.
-func (t Todo) Process() (any, error) {
+func (t Todo) Process(ctx context.Context) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := t.Validate(); err != nil {
 		return nil, err
 	}

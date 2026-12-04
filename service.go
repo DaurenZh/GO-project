@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -99,21 +100,28 @@ func (s *Service) GetTask(id int) (*Task, error) {
 
 // ProcessTask processes a pending task and stores its result.
 func (s *Service) ProcessTask(id int) (*Task, error) {
-	return s.processTask(id, false)
+	return s.processTask(context.Background(), id, false)
 }
 
-func (s *Service) processQueuedTask(id int) {
+func (s *Service) processQueuedTask(ctx context.Context, id int) {
 	// Processing failures are recorded on the task for callers to inspect.
-	_, _ = s.processTask(id, true)
+	_, _ = s.processTask(ctx, id, true)
 }
 
-func (s *Service) processTask(id int, allowQueued bool) (*Task, error) {
+func (s *Service) processTask(ctx context.Context, id int, allowQueued bool) (*Task, error) {
 	if s.store == nil {
 		return nil, errors.New("task store is not initialized")
+	}
+	if ctx == nil {
+		return nil, errors.New("processing context cannot be nil")
 	}
 
 	task, err := s.store.beginProcessing(id, allowQueued)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		_ = s.store.finishProcessing(id, nil, err)
 		return nil, err
 	}
 
@@ -123,7 +131,11 @@ func (s *Service) processTask(id int, allowQueued bool) (*Task, error) {
 		return nil, errors.New("task payload does not implement Processor")
 	}
 
-	result, err := processor.Process()
+	result, err := processor.Process(ctx)
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+		result = nil
+	}
 	if finishErr := s.store.finishProcessing(id, result, err); finishErr != nil {
 		return nil, finishErr
 	}
@@ -133,6 +145,17 @@ func (s *Service) processTask(id int, allowQueued bool) (*Task, error) {
 
 	return s.GetTask(id)
 
+}
+
+// WaitTask waits until a task completes, fails, is removed, or the context ends.
+func (s *Service) WaitTask(ctx context.Context, id int) (*Task, error) {
+	if s.store == nil {
+		return nil, errors.New("task store is not initialized")
+	}
+	if ctx == nil {
+		return nil, errors.New("wait context cannot be nil")
+	}
+	return s.store.WaitForTask(ctx, id)
 }
 
 // UpdateTask replaces a pending task's payload after validating it.
